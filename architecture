@@ -1,0 +1,37 @@
+Inputs (10 s) ──► Preprocess ──────────────────────────────────────────────────────┐
+  ECG, PPG       band-pass, upright PPG, channels:                                 │
+  (age, sex)     [PPG_minmax, PPG_z, VPG_z, APG_z, ECG_z], SQI gate                │
+                                                                                   │
+                 ┌───────────── ECG Encoder ──────────────┐    ┌──────────── PPG Encoder ────────────┐
+                 │ Conv1d→GN→SiLU (+dilation,pool)        │    │ Conv1d→GN→SiLU (+dilation,pool)     │
+                 │  → F_ecg [B,128,T/2]                   │    │  → F_ppg [B,128,T/2]                │
+                 └────────────────────────────────────────┘    └─────────────────────────────────────┘
+                              │                                        │
+                              ▼                                        ▼
+                    R-logit = Conv1d(F_ecg)                 Foot-logit = Conv1d(F_ppg)
+                    ───────────────────────────────── Landmark heads ──────────────────────────────────
+                                              │
+                                              ▼
+                               Adaptive Beat Tokenization
+                           top-K R (NMS) + softargmax foot-in-band
+                           PAT_i = (t_f − t_r)/fs, confidence mask, entropy penalty
+                                              │
+                                              ▼
+                                  Beat Token Builder
+                 crop ECG/PPG around foot → pool → concat [PAT, 1/PAT, HR] → tokens [B,K,D]
+                                              │
+                                              ▼
+                                   Beat Transformer
+                        sinusoidal pos; 1–3 layers, masked attention
+                            CLS/attention pooling → h ∈ ℝ^D (window)
+                                              │
+                        Demographics FiLM (age, sex) → γ,β  ⇒  h*(1+tanhγ)+β
+                                              │
+                                              ▼
+                              Fusion MLP (D→256→128, LN+SiLU+Drop)
+                                 Heads: SBP, DBP (± uncertainty)
+                                              │
+                                              ▼
+                                  Outputs + Aux & Physics Losses
+                        Huber(z-targets) + λ_landmark·BCE + λ_ent·entropy
+                         + λ_phy·monotone trend on beats (local, masked)
